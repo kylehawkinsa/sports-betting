@@ -837,3 +837,5 @@ after results are known.
 - `2026-11-26T22:44:30Z` **daily run 2026-11-26** — source FAIL: odds_tennis (THE_ODDS_API_KEY not set)
 - `2026-11-27T22:26:57Z` **daily run 2026-11-27** — source FAIL: odds_mlb (THE_ODDS_API_KEY not set)
 - `2026-11-27T22:26:57Z` **daily run 2026-11-27** — source FAIL: odds_tennis (THE_ODDS_API_KEY not set)
+- `2026-11-28T21:28:52Z` **daily run 2026-11-28** — source FAIL: odds_mlb (THE_ODDS_API_KEY not set)
+- `2026-11-28T21:28:52Z` **daily run 2026-11-28** — source FAIL: odds_tennis (THE_ODDS_API_KEY not set)
