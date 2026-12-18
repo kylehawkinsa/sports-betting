@@ -42,14 +42,25 @@ def eval_two_way(
     preliminary: bool = False,
     insufficient: bool = False,
     config: dict | None = None,
+    line_b: float | None = None,
 ) -> tuple[MarketEval, MarketEval]:
     """Evaluate both sides of a two-sided market. model_prob_a is the model
     probability of side_a; side_b gets its complement. Gate thresholds come
-    from config.yaml `gates:` when config is given."""
+    from config.yaml `gates:` when config is given.
+
+    `line` is side_a's number; `line_b` is side_b's (defaults to `line`).
+    Handicaps quote each side at its own number (fav -1.5 / dog +1.5), so
+    the two sides must be matched by their own lines to form a pair."""
     edge_req, ratio_req = thresholds_from_config(config, preliminary)
+    if line_b is None:
+        line_b = line
+    if line is not None:
+        quotes = [q for q in quotes
+                  if (q.side == side_a and q.line == line)
+                  or (q.side == side_b and q.line == line_b)]
     fair_a = fair_b = None
     ref_book = None
-    ref = reference_book_pair(quotes, side_a, side_b, book_priority, line=line)
+    ref = reference_book_pair(quotes, side_a, side_b, book_priority)
     if ref is not None:
         ref_book, qa, qb = ref
         try:
@@ -57,7 +68,7 @@ def eval_two_way(
         except ValueError:
             fair_a = fair_b = None
     else:
-        pairs = all_book_pairs(quotes, side_a, side_b, line=line)
+        pairs = all_book_pairs(quotes, side_a, side_b)
         if pairs:
             try:
                 fair_a, fair_b = consensus_fair(pairs)
@@ -65,8 +76,8 @@ def eval_two_way(
             except ValueError:
                 fair_a = fair_b = None
 
-    ba = best_price(quotes, side_a, line=line)
-    bb = best_price(quotes, side_b, line=line)
+    ba = best_price(quotes, side_a)
+    bb = best_price(quotes, side_b)
     model_b = (1.0 - model_prob_a) if model_prob_a is not None else None
 
     ga = evaluate(model_prob_a, fair_a, ba.price if ba else None,
@@ -77,7 +88,7 @@ def eval_two_way(
                   edge_pp_req=edge_req, ratio_req=ratio_req)
     return (
         MarketEval(market, side_a, line, ba, fair_a, model_prob_a, ref_book, ga),
-        MarketEval(market, side_b, line, bb, fair_b, model_b, ref_book, gb),
+        MarketEval(market, side_b, line_b, bb, fair_b, model_b, ref_book, gb),
     )
 
 

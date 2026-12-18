@@ -89,18 +89,8 @@ def _evaluate_markets(card: MatchCard, book_priority: list[str],
         card.spread_line = line_a
         p_cover = dist.p_spread_a(line_a)
         a, b = eval_two_way("spread", sp, ev.home, ev.away, p_cover,
-                            book_priority, line=line_a,
+                            book_priority, line=line_a, line_b=-line_a,
                             insufficient=insufficient, config=config)
-        # opposite side has mirrored line; refresh its best price/gate
-        from adapters.odds_adapter import best_price  # noqa: PLC0415
-        from gates.edge_gate import evaluate as _ev  # noqa: PLC0415
-        from gates.edge_gate import thresholds_from_config  # noqa: PLC0415
-        _er, _rr = thresholds_from_config(config, False)
-        bb = best_price(sp, ev.away, line=-line_a)
-        b.best, b.line = bb, -line_a
-        b.gate = _ev(b.model_prob, b.fair_prob, bb.price if bb else None,
-                     insufficient_data=insufficient,
-                     edge_pp_req=_er, ratio_req=_rr)
         card.evals += [a, b]
     tg = ev.markets.get("total_games", [])
     line = consensus_line(tg, "over")
