@@ -13,6 +13,7 @@ from core.manifest import Manifest
 from models.tennis_markov import p_hold
 from reports.marketeval import MarketEval, ev_per_unit, fmt_price, fmt_prob
 from reports.pipeline_mlb import GameCard, splits_str
+from reports.pipeline_nfl import NO_MODEL, NFLCard, ev_at_fair
 from reports.pipeline_tennis import MatchCard
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -211,20 +212,99 @@ def _deep_dive_tennis(c: MatchCard) -> str:
     return "\n".join(x for x in lines if x)
 
 
+def _nfl_side_cell(evals: list[MarketEval], market: str) -> str:
+    cells = []
+    for e in (x for x in evals if x.market == market):
+        if e.best is None:
+            continue
+        side = e.side[0].upper() if market == "total" else e.side.split()[-1]
+        line = "" if e.line is None else (f" {e.line:+g}" if market == "spread" else f" {e.line:g}")
+        cells.append(f"{side}{line} {fmt_price(e.best.price)} ({e.best.book})")
+    return " / ".join(cells) or "—"
+
+
+def _nfl_best_value(evals: list[MarketEval]) -> str:
+    scored = [(ev_at_fair(e), e) for e in evals]
+    scored = [(v, e) for v, e in scored if v is not None]
+    if not scored:
+        return "—"
+    v, e = max(scored, key=lambda x: x[0])
+    side = e.side.split()[-1] if e.market != "total" else e.side
+    line = "" if e.line is None else f" {e.line:+g}" if e.market == "spread" else f" {e.line:g}"
+    return f"{v * 100:+.1f}% ({side} {e.market}{line} @ {e.best.book})"
+
+
+def _nfl_board_rows(cards: list[NFLCard]) -> list[str]:
+    rows = ["| KICKOFF | GAME | SPREAD (best) | TOTAL (best) | ML (best) "
+            "| FAIR (home ML) | BEST vs FAIR | VERDICT |",
+            "|---|---|---|---|---|---|---|---|"]
+    for c in cards:
+        home_ml = next((e for e in c.evals if e.market == "ml" and e.side == c.event.home), None)
+        verdict = "PASS (no model)" if c.odds_available else "ODDS UNAVAILABLE"
+        rows.append(
+            f"| {c.kickoff_et} | {c.matchup} | {_nfl_side_cell(c.evals, 'spread')} "
+            f"| {_nfl_side_cell(c.evals, 'total')} | {_nfl_side_cell(c.evals, 'ml')} "
+            f"| {fmt_prob(home_ml.fair_prob) if home_ml else '—'} "
+            f"| {_nfl_best_value(c.evals)} | {verdict} |")
+    return rows
+
+
+def _deep_dive_nfl(c: NFLCard) -> str:
+    sp = f"{c.event.home} {c.spread_line:+g}" if c.spread_line is not None else "—"
+    tot = f"{c.total_line:g}" if c.total_line is not None else "—"
+    lines = [f"### [NFL] {c.matchup} — {c.kickoff_et} — **PASS (no model)**",
+             f"_{c.books} books | consensus spread {sp} | consensus total {tot}_",
+             f"- **Model**: none — {NO_MODEL}. Verdicts can never be PLAY.",
+             "- **EV@FAIR** = EV of the best price if the de-vigged reference "
+             "price is the true probability. Positive means that book beats the "
+             "sharp fair line (a line-shopping signal, not a model edge)."]
+    if not c.evals:
+        lines.append("- **Markets**: none evaluated (odds unavailable)")
+        return "\n".join(lines)
+    lines += ["", "| MKT | SIDE | LINE | BEST | BOOK | IMPLIED | FAIR | REF | EV@FAIR | OPEN→NOW |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for e in c.evals:
+        implied = e.best.implied if e.best else None
+        v = ev_at_fair(e)
+        move = "—"
+        if e.best:
+            op = opener_for(c.openers, c.event, e.market, e.side, e.line)
+            if op:
+                arrow = ("→" if op["price"] == e.best.price
+                         else "▲" if e.best.price > op["price"] else "▼")
+                move = f"{fmt_price(op['price'])}→{fmt_price(e.best.price)} {arrow}"
+        lines.append(
+            f"| {e.market} | {e.side} | {e.line if e.line is not None else '—'} "
+            f"| {fmt_price(e.best.price if e.best else None)} | {e.best.book if e.best else '—'} "
+            f"| {fmt_prob(implied)} | {fmt_prob(e.fair_prob)} | {e.ref_book or '—'} "
+            f"| {f'{v * 100:+.1f}%' if v is not None else '—'} | {move} |")
+    return "\n".join(lines)
+
+
 def render_board(date_str: str, manifest: Manifest,
                  mlb_cards: list[GameCard], tennis_cards: list[MatchCard],
                  mlb_odds_ok: bool, tennis_odds_ok: bool,
-                 clv_section: str = "") -> str:
-    header = (f"# EDGE HUB — {date_str} | MLB: {len(mlb_cards)} games | "
-              f"TEN: {len(tennis_cards)} matches | "
-              f"SOURCES: {manifest.ok_count}/{manifest.total} OK")
-    out = [header, ""]
+                 clv_section: str = "",
+                 nfl_cards: list[NFLCard] | None = None,
+                 nfl_odds_ok: bool = True,
+                 sports: tuple[str, ...] = ("mlb", "tennis"),
+                 nfl_window_days: int = 7) -> str:
+    nfl_cards = nfl_cards or []
+    parts = [f"# EDGE HUB — {date_str}"]
+    if "nfl" in sports:
+        parts.append(f"NFL: {len(nfl_cards)} games (next {nfl_window_days} days)")
+    if "mlb" in sports:
+        parts.append(f"MLB: {len(mlb_cards)} games")
+    if "tennis" in sports:
+        parts.append(f"TEN: {len(tennis_cards)} matches")
+    parts.append(f"SOURCES: {manifest.ok_count}/{manifest.total} OK")
+    out = [" | ".join(parts), ""]
     if manifest.has_failures:
         fails = ", ".join(r.name for r in manifest.failures())
         out += [f"> ⚠️ **SOURCE FAILURES THIS RUN**: {fails}. "
                 "Affected fields show `—` and were excluded from the model.", ""]
-    if not mlb_odds_ok or not tennis_odds_ok:
-        which = [s for s, ok in (("MLB", mlb_odds_ok),
+    if not mlb_odds_ok or not tennis_odds_ok or not nfl_odds_ok:
+        which = [s for s, ok in (("NFL", nfl_odds_ok), ("MLB", mlb_odds_ok),
                                  ("TENNIS", tennis_odds_ok)) if not ok]
         out += [f"> 🚫 **ODDS UNAVAILABLE ({'/'.join(which)})** — zero plays "
                 "can be issued for these markets this run.", ""]
@@ -258,13 +338,25 @@ def render_board(date_str: str, manifest: Manifest,
     else:
         out.append("**No plays today.** Both edge gates passed on zero markets "
                    "— this is a successful output, not an error.")
+    if "nfl" in sports:
+        out += ["", f"> **NFL**: {NO_MODEL}. The Dec 2026 spreads/totals audit "
+                "found no edge, so NFL verdicts are always PASS. Use the board "
+                "for prices: best book per side and how it compares with the "
+                "sharp fair line."]
     if leans:
         out += ["", "### LEANS (0u, watch-list only)", ""]
         out += [f"- {x}" for x in leans]
     out.append("")
 
     # ---------------------------------------------------------- BOARD
-    out += ["## == BOARD ==", "",
+    out += ["## == BOARD ==", ""]
+    if "nfl" in sports:
+        out += ["### NFL", ""]
+        out += (_nfl_board_rows(nfl_cards) if nfl_cards
+                else ["_No NFL games with odds in the window._"])
+        out.append("")
+    if {"mlb", "tennis"} & set(sports) or mlb_cards or tennis_cards:
+        out += [
             "| TIME | GAME | ML best | RL | TOTAL | BETS%/HANDLE% | MODEL% "
             "| FAIR% | EDGE | VERDICT |",
             "|---|---|---|---|---|---|---|---|---|---|"]
@@ -296,7 +388,7 @@ def render_board(date_str: str, manifest: Manifest,
     out.append("")
 
     # -------------------------------------------------------- DEEP DIVE
-    if mlb_cards or tennis_cards:
+    if mlb_cards or tennis_cards or nfl_cards:
         out += ["## == DEEP DIVE ==",
                 "",
                 "_Every game, full reasoning: model internals, every market "
@@ -304,6 +396,8 @@ def render_board(date_str: str, manifest: Manifest,
                 "movement. The verdict is the conclusion — this is the "
                 "argument._",
                 ""]
+        for c in nfl_cards:
+            out += [_deep_dive_nfl(c), ""]
         for c in mlb_cards:
             out += [_deep_dive_mlb(c), ""]
         for c in tennis_cards:
