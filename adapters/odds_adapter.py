@@ -20,7 +20,7 @@ from pathlib import Path
 from core.config import get_api_key
 from core.http import fetch_json
 from core.manifest import Manifest, SourceRecord, utcnow_iso
-from models.devig import american_to_implied
+from models.devig import american_to_decimal, american_to_implied
 
 ROOT = Path(__file__).resolve().parent.parent
 OPENERS_DIR = ROOT / "data" / "openers"
@@ -28,6 +28,13 @@ OPENERS_DIR = ROOT / "data" / "openers"
 # market keys used across the codebase:
 #   MLB:    "ml", "rl" (spread ±1.5), "total"
 #   Tennis: "ml", "spread" (games), "total_games"
+#   NFL:    "ml", "spread" (points), "total"
+MARKET_KEYS = {
+    "mlb": {"spread": "rl", "total": "total"},
+    "tennis": {"spread": "spread", "total": "total_games"},
+    "nfl": {"spread": "spread", "total": "total"},
+}
+TOTAL_KEYS = ("total", "total_games")
 
 
 @dataclass
@@ -44,7 +51,7 @@ class Quote:
 
 @dataclass
 class OddsEvent:
-    sport: str                       # "mlb" | "tennis"
+    sport: str                       # "mlb" | "tennis" | "nfl"
     event_id: str
     home: str
     away: str
@@ -67,6 +74,8 @@ def _fetch_the_odds_api(sport: str, manifest: Manifest) -> list[OddsEvent] | Non
         return None
     if sport == "mlb":
         sport_keys = ["baseball_mlb"]
+    elif sport == "nfl":
+        sport_keys = ["americanfootball_nfl"]
     else:
         # tennis sport keys vary by tournament; pull the index and select active
         idx, rec = fetch_json("odds_sports_index",
@@ -101,14 +110,14 @@ def _fetch_the_odds_api(sport: str, manifest: Manifest) -> list[OddsEvent] | Non
                 book = bk.get("key", "?")
                 for mkt in bk.get("markets", []):
                     mkey = {"h2h": "ml",
-                            "spreads": "rl" if sport == "mlb" else "spread",
-                            "totals": "total" if sport == "mlb" else "total_games",
+                            "spreads": MARKET_KEYS[sport]["spread"],
+                            "totals": MARKET_KEYS[sport]["total"],
                             }.get(mkt.get("key"))
                     if mkey is None:
                         continue
                     for oc in mkt.get("outcomes", []):
                         side = oc.get("name", "")
-                        if mkey in ("total", "total_games"):
+                        if mkey in TOTAL_KEYS:
                             side = side.lower()
                         markets.setdefault(mkey, []).append(Quote(
                             book=book, side=side,
@@ -129,7 +138,7 @@ def _fetch_sportsgameodds(sport: str, manifest: Manifest) -> list[OddsEvent] | N
         manifest.add(SourceRecord(name=f"odds_{sport}", endpoint="sportsgameodds.com",
                                   status="FAIL", note="SPORTSGAMEODDS_API_KEY not set"))
         return None
-    league = "MLB" if sport == "mlb" else "ATP"
+    league = {"mlb": "MLB", "nfl": "NFL"}.get(sport, "ATP")
     url = "https://api.sportsgameodds.com/v2/events"
     data, rec = fetch_json(
         f"odds_{sport}", url,
@@ -152,9 +161,9 @@ def _fetch_sportsgameodds(sport: str, manifest: Manifest) -> list[OddsEvent] | N
             if "ml" in parts:
                 mkey = "ml"
             elif "sp" in parts or "spread" in parts:
-                mkey = "rl" if sport == "mlb" else "spread"
+                mkey = MARKET_KEYS[sport]["spread"]
             elif "ou" in parts:
-                mkey = "total" if sport == "mlb" else "total_games"
+                mkey = MARKET_KEYS[sport]["total"]
             else:
                 continue
             for book, bo in (odd.get("byBookmaker") or {}).items():
@@ -185,6 +194,11 @@ def _fetch_odds_api_io(sport: str, manifest: Manifest) -> list[OddsEvent] | None
         manifest.add(SourceRecord(name=f"odds_{sport}", endpoint="odds-api.io",
                                   status="FAIL", note="ODDS_API_IO_KEY not set"))
         return None
+    if sport == "nfl":
+        # sport slug for American football on odds-api.io is unverified
+        manifest.add(SourceRecord(name="odds_nfl", endpoint="odds-api.io",
+                                  status="FAIL", note="NFL not mapped for odds_api_io"))
+        return None
     # odds-api.io pre-match endpoint; sport slugs per their docs
     slug = "baseball" if sport == "mlb" else "tennis"
     url = "https://api.odds-api.io/v2/events"
@@ -204,16 +218,16 @@ def _fetch_odds_api_io(sport: str, manifest: Manifest) -> list[OddsEvent] | None
                 if "moneyline" in mname or mname == "h2h":
                     mkey = "ml"
                 elif "spread" in mname or "handicap" in mname:
-                    mkey = "rl" if sport == "mlb" else "spread"
+                    mkey = MARKET_KEYS[sport]["spread"]
                 elif "total" in mname or "over/under" in mname:
-                    mkey = "total" if sport == "mlb" else "total_games"
+                    mkey = MARKET_KEYS[sport]["total"]
                 else:
                     continue
                 for oc in mkt.get("odds", []) or []:
                     try:
                         markets.setdefault(mkey, []).append(Quote(
                             book=book, side=str(oc.get("label", "")).lower()
-                            if mkey in ("total", "total_games") else oc.get("label", ""),
+                            if mkey in TOTAL_KEYS else oc.get("label", ""),
                             price=int(oc.get("american", oc.get("price", 0))),
                             line=oc.get("points"),
                         ))
@@ -294,7 +308,8 @@ def best_price(quotes: list[Quote], side: str,
              and (line is None or q.line == line)]
     if not cands:
         return None
-    return max(cands, key=lambda q: (q.price if q.price > 0 else -1e9 / q.price))
+    # decimal odds are monotone in payout across the +/- american boundary
+    return max(cands, key=lambda q: american_to_decimal(q.price))
 
 
 def consensus_line(quotes: list[Quote], side: str) -> float | None:

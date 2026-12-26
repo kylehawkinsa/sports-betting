@@ -5,7 +5,10 @@ Usage:
     python run_daily.py [--date YYYY-MM-DD]
                         [--splits-paste FILE]    # Action Network PRO text
                         [--tennis-manual FILE]   # manual SPW/RPW inputs
-                        [--no-mlb] [--no-tennis]
+                        [--no-mlb] [--no-tennis] [--no-nfl]
+
+Which sports run is set in config.yaml `sports:`; the --no-* flags can
+only switch a sport off.
 
 Prime Directive enforcement lives in the layers below; this file only
 orchestrates. A run with source failures still writes a board — it says so
@@ -28,6 +31,7 @@ from core.manifest import Manifest
 from reports import clv
 from reports.board import render_board, write_board
 from reports.pipeline_mlb import run_mlb
+from reports.pipeline_nfl import run_nfl
 from reports.pipeline_tennis import run_tennis
 
 
@@ -38,16 +42,28 @@ def main() -> int:
     ap.add_argument("--tennis-manual")
     ap.add_argument("--no-mlb", action="store_true")
     ap.add_argument("--no-tennis", action="store_true")
+    ap.add_argument("--no-nfl", action="store_true")
     args = ap.parse_args()
 
     config = load_config()
     manifest = Manifest()
     date_str = args.date
+    enabled = {"mlb": True, "tennis": True, "nfl": False,
+               **(config.get("sports", {}) or {})}
+    for sport in ("mlb", "tennis", "nfl"):
+        if getattr(args, f"no_{sport}"):
+            enabled[sport] = False
+    sports = tuple(s for s in ("nfl", "mlb", "tennis") if enabled[s])
 
-    mlb_cards, tennis_cards = [], []
-    mlb_odds_ok = tennis_odds_ok = True
+    mlb_cards, tennis_cards, nfl_cards = [], [], []
+    mlb_odds_ok = tennis_odds_ok = nfl_odds_ok = True
 
-    if not args.no_mlb:
+    if enabled["nfl"]:
+        odds_nfl = fetch_odds("nfl", config, manifest)
+        nfl_odds_ok = odds_nfl is not None
+        nfl_cards = run_nfl(date_str, config, manifest, odds_nfl)
+
+    if enabled["mlb"]:
         games = mlb_statsapi.fetch_schedule(date_str, manifest)
         odds_mlb = fetch_odds("mlb", config, manifest)
         mlb_odds_ok = odds_mlb is not None
@@ -69,7 +85,7 @@ def main() -> int:
         mlb_cards = run_mlb(date_str, config, manifest, games,
                             odds_mlb, splits_by_team)
 
-    if not args.no_tennis:
+    if enabled["tennis"]:
         odds_ten = fetch_odds("tennis", config, manifest)
         tennis_odds_ok = odds_ten is not None
         manual = (parse_manual_matches(args.tennis_manual, manifest)
@@ -100,7 +116,11 @@ def main() -> int:
     ) if x)
 
     content = render_board(date_str, manifest, mlb_cards, tennis_cards,
-                           mlb_odds_ok, tennis_odds_ok, clv_section)
+                           mlb_odds_ok, tennis_odds_ok, clv_section,
+                           nfl_cards=nfl_cards, nfl_odds_ok=nfl_odds_ok,
+                           sports=sports,
+                           nfl_window_days=int((config.get("nfl", {}) or {})
+                                               .get("window_days", 7)))
     path = write_board(date_str, content)
     print(f"board written: {path}")
     print(f"sources: {manifest.ok_count}/{manifest.total} OK"
