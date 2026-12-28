@@ -34,8 +34,32 @@ pytest                                         # includes the required
 
 Reports land in `reports/YYYY-MM-DD.md`.
 
+## Sports on/off (football season)
+
+`config.yaml` → `sports:` picks what the daily board covers. The current
+setting is **NFL only** (`nfl: true`, `mlb: false`, `tennis: false`). Set
+`mlb: true` again for spring training. The `--no-nfl`, `--no-mlb` and
+`--no-tennis` flags switch a sport off for one run.
+
+**NFL is line shopping only.** No NFL model has been validated. A Dec 2026
+audit of a 25-cycle spread/total model found no edge at actual prices, so
+every NFL verdict is **PASS (no model)** and nothing is ever logged as a
+play. For each game in the next `nfl.window_days` (default 7), the board
+shows:
+
+- the best price at any book for the spread, total and moneyline;
+- the de-vigged fair price from the sharp reference book;
+- EV@FAIR, which is the best price's EV *if* the fair price is true. This is
+  a line-shopping signal, not a model edge. A large value often means one
+  book's line is stale;
+- opener → now line movement.
+
+One NFL run costs about 6 the-odds-api credits (3 markets × 2 regions).
+
 ## Models
 
+- **NFL** (`reports/pipeline_nfl.py`): no model. Line shopping only, see
+  above.
 - **MLB** (`models/mlb_sim.py`): 10,000-draw Monte Carlo per game. Lineup
   xwOBA (platoon-adjusted) or sourced team runs/G in PRELIMINARY mode; SP
   xERA/xFIP blend with times-through-order penalty; bullpen xFIP (league-
@@ -102,7 +126,7 @@ adapters/   mlb_statsapi, statcast (pybaseball, cached), odds_adapter
             splits_paste, tennis_data (Sackmann CSVs), tennis_manual, weather
 models/     mlb_sim, tennis_markov, devig, kelly
 gates/      edge_gate
-reports/    marketeval, pipeline_mlb, pipeline_tennis, board, clv
+reports/    marketeval, pipeline_mlb, pipeline_tennis, pipeline_nfl, board, clv
 core/       manifest, http, config, errorlog
 tests/      gates, devig, kelly, mlb_sim, markov-vs-sim (required),
             paste parsers, offline end-to-end board
